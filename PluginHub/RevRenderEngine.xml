@@ -9,7 +9,7 @@
   <SourceDirectories>
     <Directory>src</Directory>
   </SourceDirectories>
-  <AssetFolder>shaders</AssetFolder>
+  <Asset Name="AssetFolder" Path="shaders/" />
   <NuGetReferences>
     <PackageReference Include="Lib.Harmony" Version="2.4.2" />
   </NuGetReferences>
@@ -21,6 +21,6 @@ Rev RenderEngine — Standalone Direct3D 11 rendering and VRAM optimization plug
 Includes Active-Horizon Full-2048 multi-planet GPU virtualization, DXGI VRAM budget overcommit fix &amp; 1 Hz closed-loop pressure governor, Triplanar VoxelMaterials[255] &amp; NORMALMAP_GLOSS sRGB fixes, zero-bleed sealed-room interior lights, analytical planetary eclipses, tiled spotlights, XeGTAO + bent normals, CMAA2, half-res SSILVB + Hi-Z SSR, GGX EnvProbes, adaptive CSM, native-HUD TAAU + RCAS, orbital atmosphere polish, and HDR Milky Way + Planck starfield.
 
 Chat: /rre status|vram|help.</Description>
-  <Runtimes>NETFramework</Runtimes>
+  <Runtimes>CLR;NETFramework</Runtimes>
   <Platforms>Windows;Linux;Proton</Platforms>
 </PluginData>
