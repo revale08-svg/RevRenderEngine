@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PluginData xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="GitHubPlugin">
+  <!-- Set Commit to the exact 40-char SHA when submitting a PluginHub PR -->
+  <Id>revale08-svg/RevRenderEngine</Id>
+  <FriendlyName>Rev RenderEngine</FriendlyName>
+  <Author>Revale</Author>
+  <GroupId>RevRenderEngine</GroupId>
+  <Commit>TODO</Commit>
+  <SourceDirectories>
+    <Directory>src</Directory>
+  </SourceDirectories>
+  <AssetFolder>shaders</AssetFolder>
+  <NuGetReferences>
+    <PackageReference Include="Lib.Harmony" Version="2.4.2" />
+  </NuGetReferences>
+  <Tooltip>Direct3D 11 rendering &amp; VRAM engine upgrades for Space Engineers 1: multi-planet GPU virtualization, XeGTAO, CMAA2, SSILVB/SSR, sealed-room lighting, eclipses, adaptive CSM, TAAU/RCAS, and HDR starfield.</Tooltip>
+  <Description>[FIRST DRAFT / EARLY PUBLIC RELEASE — expect rough edges, occasional bugs, and breaking changes; back up your saves before testing.]
+
+Rev RenderEngine — Standalone Direct3D 11 rendering and VRAM optimization plugin for Space Engineers 1.
+
+Includes Active-Horizon Full-2048 multi-planet GPU virtualization, DXGI VRAM budget overcommit fix &amp; 1 Hz closed-loop pressure governor, Triplanar VoxelMaterials[255] &amp; NORMALMAP_GLOSS sRGB fixes, zero-bleed sealed-room interior lights, analytical planetary eclipses, tiled spotlights, XeGTAO + bent normals, CMAA2, half-res SSILVB + Hi-Z SSR, GGX EnvProbes, adaptive CSM, native-HUD TAAU + RCAS, orbital atmosphere polish, and HDR Milky Way + Planck starfield.
+
+Chat: /rre status|vram|help.</Description>
+  <Runtimes>NETFramework</Runtimes>
+  <Platforms>Windows;Linux;Proton</Platforms>
+</PluginData>

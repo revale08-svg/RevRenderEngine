@@ -1,0 +1,12 @@
+<Project>
+  <Import Project="$(MSBuildThisFileDirectory)Version.Build.props" />
+  <Import Project="$(MSBuildThisFileDirectory)Directory.Build.props.user" Condition="Exists('$(MSBuildThisFileDirectory)Directory.Build.props.user')" />
+  <PropertyGroup>
+    <Bin64 Condition="'$(Bin64)' == '' and Exists('C:\Program Files (x86)\Steam\steamapps\common\SpaceEngineers\Bin64\SpaceEngineers.exe')">C:\Program Files (x86)\Steam\steamapps\common\SpaceEngineers\Bin64</Bin64>
+    <Bin64 Condition="'$(Bin64)' == '' and Exists('D:\SteamLibrary\steamapps\common\SpaceEngineers\Bin64\SpaceEngineers.exe')">D:\SteamLibrary\steamapps\common\SpaceEngineers\Bin64</Bin64>
+    <Bin64 Condition="'$(Bin64)' == '' and Exists('E:\SteamLibrary\steamapps\common\SpaceEngineers\Bin64\SpaceEngineers.exe')">E:\SteamLibrary\steamapps\common\SpaceEngineers\Bin64</Bin64>
+    <Bin64 Condition="'$(Bin64)' == '' and Exists('Z:\Steam\steamapps\common\SpaceEngineers\Bin64\SpaceEngineers.exe')">Z:\Steam\steamapps\common\SpaceEngineers\Bin64</Bin64>
+    <HarmonyPath Condition="'$(HarmonyPath)' == '' and Exists('$(APPDATA)\Pulsar\Libraries\Legacy\0Harmony.dll')">$(APPDATA)\Pulsar\Libraries\Legacy\0Harmony.dll</HarmonyPath>
+    <HarmonyPath Condition="'$(HarmonyPath)' == '' and Exists('$(USERPROFILE)\AppData\Roaming\Pulsar\Libraries\Legacy\0Harmony.dll')">$(USERPROFILE)\AppData\Roaming\Pulsar\Libraries\Legacy\0Harmony.dll</HarmonyPath>
+  </PropertyGroup>
+</Project>

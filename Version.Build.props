@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup>
+    <Version>0.9.4</Version>
+    <Authors>Revale</Authors>
+    <Company>Revale</Company>
+    <Product>Rev RenderEngine</Product>
+    <Copyright>Copyright (c) 2026 Revale</Copyright>
+  </PropertyGroup>
+</Project>
