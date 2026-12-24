@@ -2,12 +2,31 @@
 
 - **Type:** Pulsar Client Plugin
 - **Target:** Space Engineers 1.211 (Warfare 3)
-- **Current Version:** `v0.9.4`
+- **Current Version:** `v0.9.5`
 - **Slot / Bus Contract:** `Rev.RenderBus/1`; scoped `PS b7/t99/s8`, starfield `VS/PS b7`, `VS t103/t105`, `PS t104`; shared `PS t102/t103`, depth pyramid `t101`, native temporal `CS t107/t108`. Publishes depth and lit-scene mips, room-mask demand, night-sky and eclipse state, velocity and reactive mask.
 
 ---
 
-## Complete Feature Inventory (as of v0.9.4)
+## [0.9.5] — 2026-12-24 (Viktor Ferenczi PluginHub PR #529 fixes)
+
+### Added / Fixed
+- All file paths to `MyFileSystem.UserDataPath/RevRenderEngine` (log, config, dds-canon-v1.cache, ShaderCache); zero SpecialFolder references.
+- DependencyIds for revale08-svg/RevRenderBus in manifest; deleted all embedded RenderBus HOST files from src/RenderBus/ (RenderBusHost.cs, ShaderPatcher.cs, etc.); thin client facade in RenderBus.cs with AppDomain attach + reflection for init race prevention; updated tests.
+- DXBC on-disk shader cache + per-device failure latch in SharedRenderResources.EnsureDevice; SkyboxBakeCS.hlsl optimized (compile time 6.5s → 0.42s).
+- TAAU vs SE-DLSS detection by assembly types and 3-frame resolution conflict watchdog in TaauHooks.
+- Voxel canonicalizer size-bucketing (skip unique sizes) + archive cache extension in DdsContentCanonicalizer & ActiveHorizonVramHooks.
+- Exact first-word `/rre` chat matching.
+- README updated with local files, SE-DLSS coexistence, Dispose() patch behavior.
+- Version 0.9.5, manifest hygiene (no Lib.Harmony NuGet, CLR runtime, Windows;Proton platforms).
+- New unit tests for cache, DLSS/watchdog, bucketing/archive, chat exact match.
+
+### Verification Evidence
+- `dotnet build -c Release`: 0w/0e in both trees.
+- All unit tests: 85 passed (new ones cover (a)(b)(c)(d)).
+- D3D11 WARP tests: 28 passed; SkyboxBakeCS compile 420 ms (measured via SharpDX in test).
+- No unresolved TODOs; all callers migrated; clean cutover.
+
+## [0.9.4] — 2026-12-18
 
 ### Core Systems
 

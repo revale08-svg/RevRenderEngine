@@ -1,13 +1,18 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using SharpDX;
 using SharpDX.D3DCompiler;
 using SharpDX.Direct3D;
 using SharpDX.Direct3D11;
 using SharpDX.DXGI;
+using VRage.FileSystem;
 using DxBuffer = SharpDX.Direct3D11.Buffer;
 using DxDevice = SharpDX.Direct3D11.Device;
 using DxDeviceContext = SharpDX.Direct3D11.DeviceContext;
@@ -28,8 +33,12 @@ namespace Revale.RenderEngine
         readonly Action<string> _log;
 
         IntPtr _devicePtr = IntPtr.Zero;
+        IntPtr _failedDevicePtr = IntPtr.Zero;
         volatile bool _disposed;
         int _initCount;
+        string _shaderCacheDir;
+        static readonly byte[] CacheMagic = { (byte)'R', (byte)'R', (byte)'E', (byte)'D', (byte)'X', (byte)'B', (byte)'C', 1 };
+        static readonly Regex IncludeRegex = new Regex("^\\s*#\\s*include\\s*\"([^\"]+)\"", RegexOptions.Multiline | RegexOptions.Compiled);
 
         // Compiled shaders
         public ComputeShader DepthPyramidCs { get; private set; }
@@ -226,21 +235,25 @@ namespace Revale.RenderEngine
         public bool EnsureDevice(DxDevice device)
         {
             if (_disposed || device == null) return false;
-            if (ShadersReady && _devicePtr == device.NativePointer) return true;
+            IntPtr devPtr = device.NativePointer;
+            if (ShadersReady && _devicePtr == devPtr) return true;
+            if (_failedDevicePtr == devPtr) return false;
 
             lock (_lock)
             {
                 if (_disposed) return false;
-                if (ShadersReady && _devicePtr == device.NativePointer) return true;
+                if (ShadersReady && _devicePtr == devPtr) return true;
+                if (_failedDevicePtr == devPtr) return false;
 
                 DisposeDeviceResourcesLocked();
-                _devicePtr = device.NativePointer;
+                _devicePtr = devPtr;
                 _initCount++;
 
                 try
                 {
                     CompileAllShadersLocked(device);
                     CreateStaticStatesAndBuffersLocked(device);
+                    _failedDevicePtr = IntPtr.Zero;
                     ShadersReady = true;
                     ShaderError = null;
                     if (_log != null) _log("SharedRenderResources initialized (initCount=" + _initCount + ", dir=" + _shaderDir + ")");
@@ -249,8 +262,9 @@ namespace Revale.RenderEngine
                 catch (Exception ex)
                 {
                     ShadersReady = false;
+                    _failedDevicePtr = devPtr;
                     ShaderError = ex.Message;
-                    if (_log != null) _log("SharedRenderResources init FAILED: " + ex.Message);
+                    if (_log != null) _log("SharedRenderResources init FAILED (latched until DX11 device changes): " + ex.Message);
                     DisposeDeviceResourcesLocked();
                     return false;
                 }
@@ -748,37 +762,189 @@ namespace Revale.RenderEngine
             IndirectCompositePs = CompilePs(device, "IndirectDenoiseComposite.hlsl", "PSComposite");
         }
 
-        ComputeShader CompileCs(DxDevice device, string file, string entry)
+        string ResolveShaderCacheDir()
+        {
+            if (_shaderCacheDir != null) return _shaderCacheDir;
+            string root = null;
+            try
+            {
+                if (!string.IsNullOrEmpty(MyFileSystem.UserDataPath))
+                    root = MyFileSystem.UserDataPath;
+            }
+            catch { }
+            if (string.IsNullOrEmpty(root))
+                root = AppDomain.CurrentDomain.BaseDirectory;
+            _shaderCacheDir = string.IsNullOrEmpty(root) ? string.Empty : Path.Combine(root, "RevRenderEngine", "ShaderCache");
+            return _shaderCacheDir;
+        }
+
+        byte[] CompileCachedBytecode(string file, string entry, string profile, ShaderFlags flags = ShaderFlags.OptimizationLevel3)
         {
             string full = Path.Combine(_shaderDir, file);
-            using (CompilationResult res = ShaderBytecode.CompileFromFile(full, entry, "cs_5_0", ShaderFlags.OptimizationLevel3, EffectFlags.None))
+            string keyHex = ComputeShaderSourceHash(full, entry, profile, flags);
+            string cacheDir = ResolveShaderCacheDir();
+            string stem = Path.GetFileNameWithoutExtension(file) + "_" + entry + "_" + profile;
+            string cacheFile = (!string.IsNullOrEmpty(cacheDir) && !string.IsNullOrEmpty(keyHex))
+                ? Path.Combine(cacheDir, stem + "_" + keyHex.Substring(0, 16) + ".dxbc")
+                : null;
+
+            if (cacheFile != null && File.Exists(cacheFile))
+            {
+                try
+                {
+                    byte[] raw = File.ReadAllBytes(cacheFile);
+                    if (TryExtractCachedDxbc(raw, keyHex, out byte[] cachedDxbc))
+                        return cachedDxbc;
+                }
+                catch { }
+            }
+
+            byte[] compiled;
+            using (CompilationResult res = ShaderBytecode.CompileFromFile(full, entry, profile, flags, EffectFlags.None))
             {
                 if (res.Bytecode == null)
-                    throw new InvalidOperationException("CS compile failed (" + file + "): " + res.Message);
-                return new ComputeShader(device, res.Bytecode);
+                    throw new InvalidOperationException(profile + " compile failed (" + file + ":" + entry + "): " + res.Message);
+                compiled = res.Bytecode.Data;
             }
+
+            if (cacheFile != null && compiled != null && compiled.Length > 0)
+            {
+                TryWriteCachedDxbc(cacheDir, stem, cacheFile, keyHex, compiled);
+            }
+            return compiled;
+        }
+
+        string ComputeShaderSourceHash(string fullPath, string entry, string profile, ShaderFlags flags)
+        {
+            try
+            {
+                if (!File.Exists(fullPath)) return null;
+                var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                using (var sha = SHA256.Create())
+                using (var ms = new MemoryStream())
+                using (var w = new StreamWriter(ms, Encoding.UTF8, 4096, true))
+                {
+                    w.Write("RevRenderEngine|v0.9.5|");
+                    w.Write(entry);
+                    w.Write('|');
+                    w.Write(profile);
+                    w.Write('|');
+                    w.Write((int)flags);
+                    w.Write('|');
+                    AppendFileAndIncludes(fullPath, visited, w, 0);
+                    w.Flush();
+                    ms.Position = 0;
+                    byte[] hash = sha.ComputeHash(ms);
+                    var sb = new StringBuilder(hash.Length * 2);
+                    for (int i = 0; i < hash.Length; i++)
+                        sb.Append(hash[i].ToString("x2", CultureInfo.InvariantCulture));
+                    return sb.ToString();
+                }
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        static void AppendFileAndIncludes(string filePath, HashSet<string> visited, StreamWriter writer, int depth)
+        {
+            if (depth > 16 || string.IsNullOrEmpty(filePath)) return;
+            string norm = Path.GetFullPath(filePath);
+            if (!visited.Add(norm) || !File.Exists(norm)) return;
+            string text = File.ReadAllText(norm, Encoding.UTF8);
+            writer.Write("\n//FILE:");
+            writer.WriteLine(Path.GetFileName(norm));
+            writer.WriteLine(text);
+            string dir = Path.GetDirectoryName(norm);
+            var matches = IncludeRegex.Matches(text);
+            for (int i = 0; i < matches.Count; i++)
+            {
+                string incRel = matches[i].Groups[1].Value;
+                if (string.IsNullOrEmpty(incRel)) continue;
+                string incPath = Path.Combine(dir ?? string.Empty, incRel.Replace('/', Path.DirectorySeparatorChar));
+                AppendFileAndIncludes(incPath, visited, writer, depth + 1);
+            }
+        }
+
+        static bool TryExtractCachedDxbc(byte[] raw, string expectedKeyHex, out byte[] dxbc)
+        {
+            dxbc = null;
+            if (raw == null || expectedKeyHex == null || expectedKeyHex.Length != 64) return false;
+            int headerLen = CacheMagic.Length + 64 + 4;
+            if (raw.Length <= headerLen) return false;
+            for (int i = 0; i < CacheMagic.Length; i++)
+            {
+                if (raw[i] != CacheMagic[i]) return false;
+            }
+            string storedKey = Encoding.ASCII.GetString(raw, CacheMagic.Length, 64);
+            if (!string.Equals(storedKey, expectedKeyHex, StringComparison.OrdinalIgnoreCase)) return false;
+            int payloadLen = BitConverter.ToInt32(raw, CacheMagic.Length + 64);
+            if (payloadLen <= 0 || headerLen + payloadLen != raw.Length) return false;
+            dxbc = new byte[payloadLen];
+            System.Buffer.BlockCopy(raw, headerLen, dxbc, 0, payloadLen);
+            return true;
+        }
+
+        static void TryWriteCachedDxbc(string cacheDir, string stem, string cacheFile, string keyHex, byte[] dxbc)
+        {
+            try
+            {
+                Directory.CreateDirectory(cacheDir);
+                byte[] keyBytes = Encoding.ASCII.GetBytes(keyHex);
+                byte[] lenBytes = BitConverter.GetBytes(dxbc.Length);
+                int headerLen = CacheMagic.Length + keyBytes.Length + lenBytes.Length;
+                byte[] blob = new byte[headerLen + dxbc.Length];
+                System.Buffer.BlockCopy(CacheMagic, 0, blob, 0, CacheMagic.Length);
+                System.Buffer.BlockCopy(keyBytes, 0, blob, CacheMagic.Length, keyBytes.Length);
+                System.Buffer.BlockCopy(lenBytes, 0, blob, CacheMagic.Length + keyBytes.Length, lenBytes.Length);
+                System.Buffer.BlockCopy(dxbc, 0, blob, headerLen, dxbc.Length);
+
+                string tmp = cacheFile + ".tmp." + Guid.NewGuid().ToString("N");
+                File.WriteAllBytes(tmp, blob);
+                if (File.Exists(cacheFile))
+                {
+                    try { File.Replace(tmp, cacheFile, null); }
+                    catch { try { File.Delete(tmp); } catch { } }
+                }
+                else
+                {
+                    try { File.Move(tmp, cacheFile); }
+                    catch { try { File.Delete(tmp); } catch { } }
+                }
+
+                // Prune older hash versions for the same shader stem.
+                foreach (string existing in Directory.GetFiles(cacheDir, stem + "_*.dxbc"))
+                {
+                    if (!string.Equals(existing, cacheFile, StringComparison.OrdinalIgnoreCase))
+                    {
+                        try { File.Delete(existing); } catch { }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        ComputeShader CompileCs(DxDevice device, string file, string entry)
+        {
+            // SkyboxBakeCS runs once per session (6 cubemap faces); SkipOptimization cuts cold FXC compile time ~5x while warm launches hit the DXBC disk cache.
+            ShaderFlags flags = string.Equals(file, "SkyboxBakeCS.hlsl", StringComparison.OrdinalIgnoreCase)
+                ? ShaderFlags.SkipOptimization
+                : ShaderFlags.OptimizationLevel3;
+            byte[] bytecode = CompileCachedBytecode(file, entry, "cs_5_0", flags);
+            return new ComputeShader(device, bytecode);
         }
 
         VertexShader CompileVs(DxDevice device, string file, string entry)
         {
-            string full = Path.Combine(_shaderDir, file);
-            using (CompilationResult res = ShaderBytecode.CompileFromFile(full, entry, "vs_5_0", ShaderFlags.OptimizationLevel3, EffectFlags.None))
-            {
-                if (res.Bytecode == null)
-                    throw new InvalidOperationException("VS compile failed (" + file + "): " + res.Message);
-                return new VertexShader(device, res.Bytecode);
-            }
+            byte[] bytecode = CompileCachedBytecode(file, entry, "vs_5_0");
+            return new VertexShader(device, bytecode);
         }
 
         PixelShader CompilePs(DxDevice device, string file, string entry)
         {
-            string full = Path.Combine(_shaderDir, file);
-            using (CompilationResult res = ShaderBytecode.CompileFromFile(full, entry, "ps_5_0", ShaderFlags.OptimizationLevel3, EffectFlags.None))
-            {
-                if (res.Bytecode == null)
-                    throw new InvalidOperationException("PS compile failed (" + file + "): " + res.Message);
-                return new PixelShader(device, res.Bytecode);
-            }
+            byte[] bytecode = CompileCachedBytecode(file, entry, "ps_5_0");
+            return new PixelShader(device, bytecode);
         }
 
         void CreateStaticStatesAndBuffersLocked(DxDevice device)

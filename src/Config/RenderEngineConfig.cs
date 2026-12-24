@@ -2,6 +2,7 @@ using System;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using VRage.FileSystem;
 
 namespace Revale.RenderEngine
 {
@@ -318,8 +319,10 @@ namespace Revale.RenderEngine
 
         public static string GetDefaultPath()
         {
-            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-            return Path.Combine(appData, "SpaceEngineers", "RevRenderEngine", "RevRenderEngine.cfg");
+            string userData = MyFileSystem.UserDataPath;
+            if (string.IsNullOrEmpty(userData))
+                userData = AppDomain.CurrentDomain.BaseDirectory; // offline tests ONLY
+            return Path.Combine(userData, "RevRenderEngine", "RevRenderEngine.cfg");
         }
 
         public static RenderEngineConfig LoadOrDefault(string path, Action<string> log = null)

@@ -67,6 +67,11 @@ namespace Revale.RenderEngine
         static volatile bool _ownsResolution;
         static volatile bool _restorePending;
         static volatile bool _inCustomScreenshot;
+        static volatile bool _yieldedToExternalUpscaler;
+        static int _externalDrsConflictFrames;
+        static int _lastSetDrsW;
+        static int _lastSetDrsH;
+        static int _dlssProbeState; // 0 = unknown, 1 = absent, 2 = detected
         static bool _matricesSwapped;
         static volatile int _appliedW; // non-zero only while WE hold an internal resolution
         static volatile int _appliedH;
@@ -587,6 +592,55 @@ namespace Revale.RenderEngine
             }
         }
 
+        static bool DetectExternalDlss()
+        {
+            int state = _dlssProbeState;
+            if (state != 0) return state == 2;
+            bool found = false;
+            try
+            {
+                var selfAsm = typeof(TaauHooks).Assembly;
+                var assemblies = AppDomain.CurrentDomain.GetAssemblies();
+                for (int i = 0; i < assemblies.Length && !found; i++)
+                {
+                    var asm = assemblies[i];
+                    if (asm == null || ReferenceEquals(asm, selfAsm)) continue;
+                    try
+                    {
+                        if (asm.GetType("ClientPlugin.DLSS.DLSSManager", false) != null
+                            || asm.GetType("ClientPlugin.DLSS.DlssManager", false) != null
+                            || asm.GetType("SE_DLSS.Plugin", false) != null)
+                        {
+                            found = true;
+                            break;
+                        }
+                        if (asm.GetType("ClientPlugin.Patches.DrawScenePatch", false) != null)
+                        {
+                            Type[] types;
+                            try { types = asm.GetTypes(); }
+                            catch (ReflectionTypeLoadException ex) { types = ex.Types ?? Array.Empty<Type>(); }
+                            for (int k = 0; k < types.Length; k++)
+                            {
+                                var t = types[k];
+                                if (t != null && t.FullName != null
+                                    && t.FullName.IndexOf("DLSS", StringComparison.OrdinalIgnoreCase) >= 0)
+                                {
+                                    found = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            _dlssProbeState = found ? 2 : 1;
+            if (found && _log != null)
+                _log("TaauHooks: SE-DLSS detected; TAAU resolution scaling disabled to avoid SetDRS conflict.");
+            return found;
+        }
+
         /// <summary>
         /// Render thread, strictly BEFORE Parallel.Start(RenderMainSpritesWorker) so SetDRS/CreateScreenResources
         /// never runs concurrently with any deferred sprite worker.
@@ -614,8 +668,27 @@ namespace Revale.RenderEngine
                 return;
 
             Vector2I cur = _getResolution();
+            if (_ownsResolution && _lastSetDrsW > 0 && _lastSetDrsH > 0)
+            {
+                // Detect another upscaler (e.g. SE-DLSS) overwriting SetDRS after us on consecutive frames.
+                if ((cur.X != _lastSetDrsW || cur.Y != _lastSetDrsH) && (cur.X != nw || cur.Y != nh))
+                {
+                    _externalDrsConflictFrames++;
+                    if (_externalDrsConflictFrames >= 3 && !_yieldedToExternalUpscaler)
+                    {
+                        _yieldedToExternalUpscaler = true;
+                        if (_log != null)
+                            _log("TaauHooks: detected external resolution override (" + cur.X + "x" + cur.Y + " vs TAAU " + _lastSetDrsW + "x" + _lastSetDrsH + ") for 3 consecutive frames; yielding upscale ownership.");
+                    }
+                }
+                else
+                {
+                    _externalDrsConflictFrames = 0;
+                }
+            }
+
             bool sceneDrawing = _getDrawScene() && _getSceneSystemsReady();
-            bool want = sceneDrawing && ShouldRun(cfg, res, timer);
+            bool want = sceneDrawing && !_yieldedToExternalUpscaler && !DetectExternalDlss() && ShouldRun(cfg, res, timer);
             if (want)
             {
                 DxDevice dev = _getDevice();
@@ -627,9 +700,24 @@ namespace Revale.RenderEngine
                 UpdateTemporalDemand(_velocitySlot && cfg.EnableMotionVectors, _reactiveSlot && cfg.EnableReactiveMask);
             if (!want)
             {
+                _lastSetDrsW = 0;
+                _lastSetDrsH = 0;
                 ReleaseNativeTargets();
                 if (_appliedW != 0 || _targetMipBias != 0f)
-                    DrainNativeRestore();
+                {
+                    if (_yieldedToExternalUpscaler || DetectExternalDlss())
+                    {
+                        // Do NOT call SetDRS back to native while another upscaler owns resolution.
+                        _appliedW = 0;
+                        _appliedH = 0;
+                        _ownsResolution = false;
+                        ReleaseUpscale();
+                    }
+                    else
+                    {
+                        DrainNativeRestore();
+                    }
+                }
                 else
                 {
                     _ownsResolution = false;
@@ -647,6 +735,8 @@ namespace Revale.RenderEngine
                 _setDrs(new Vector2I(iw, ih));
                 _core.InvalidateHistory();
             }
+            _lastSetDrsW = iw;
+            _lastSetDrsH = ih;
             bool internalActive = iw != nw || ih != nh;
             _appliedW = internalActive ? iw : 0;
             _appliedH = internalActive ? ih : 0;

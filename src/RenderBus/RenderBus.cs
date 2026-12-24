@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 #if !RENDERBUS_NO_GAME
 using DxDevice = SharpDX.Direct3D11.Device;
 using DxDeviceContext = SharpDX.Direct3D11.DeviceContext;
@@ -11,11 +12,10 @@ using DxDeviceContext = System.Object;
 namespace RevRenderBus
 {
     /// <summary>
-    /// Public facade for Space Engineers 1 plugins using the shared VRage.Render11 draw-path bus.
-    /// Safe to use from a standalone RevRenderBus.dll, from a combined package DLL, or compiled
-    /// directly into multiple independent plugin DLLs: the first caller installs the single Harmony
-    /// host into AppDomain.CurrentDomain ("Rev.RenderBus/1") and every other caller attaches
-    /// via zero-reflection BCL+SharpDX delegates.
+    /// Lightweight, Harmony-free client facade for Space Engineers 1 plugins consuming the
+    /// standalone Rev RenderBus plugin (declared via Pulsar &lt;DependencyIds&gt;).
+    /// Attaches strictly via AppDomain.CurrentDomain ("Rev.RenderBus/1") using pure BCL+SharpDX
+    /// delegates; zero Harmony patches, zero file I/O.
     /// </summary>
     public static class RenderBus
     {
@@ -75,59 +75,16 @@ namespace RevRenderBus
         static Func<string, long, object[]> _tryAcquireSharedResource;
         static Func<string> _sharedResourceStatus;
 
-        // Upgrade add-on delegates when attaching to a legacy host (v0.1.0 StageCount==7 or v0.2.0 StageCount==8)
-        static Action<string, string, int, int, int, Action<object, object, object, object, object, bool, Func<object>, Func<object>, Action>> _registerBeforeLighting;
-        static Func<string, bool> _unregisterBeforeLightingPass;
-        static Action<string> _unregisterBeforeLightingOwner;
-        static Func<bool> _beforeLightingHooked;
-        static Func<string> _beforeLightingStatus;
-
-        static int _upgradeMinStage = RenderBusWire.StageCount;
-        static Action<string, string, int, int, int, int, Action<object, object, object, object, object, bool, Func<object>, Func<object>, Action>> _registerUpgradePass;
-        static Func<string, bool> _unregisterUpgradePass;
-        static Action<string> _unregisterUpgradeOwner;
-        static Func<int, bool> _upgradeStageHooked;
-        static Func<string> _upgradeStatus;
-
-        static PassScheduler _upgradeScheduler;
-        static bool[] _upgradeHooked;
-        static Action<string> _upgradeLog;
-
-        /// <summary>Test seam overriding the compute CS b0 resync invoked by legacy-host shims.</summary>
-        internal static Action<object, DxDeviceContext> LegacyComputeResyncOverrideForTests { get; set; }
-
-        static readonly RenderStage[] LegacyComputeResyncStages = new RenderStage[]
-        {
-            RenderStage.BeforeLighting,
-            RenderStage.BeforeAtmosphere,
-            RenderStage.AfterAtmosphere,
-            RenderStage.BeforeBillboards,
-            RenderStage.AfterBillboards,
-            RenderStage.AfterTransparent,
-        };
-
-        static readonly Action<object, object, object, object, object, bool, Func<object>, Func<object>, Action> LegacyComputeResyncRawCb = InvokeLegacyComputeResync;
-
         public static bool Ready { get { return _attached; } }
         public static bool IsHost { get { return _isLocalHost; } }
         public static string HostAssembly { get { return _hostAssembly; } }
 
-        /// <summary>
-        /// Direct VRage.Render11 reflection helper table (resolved on demand in this assembly so
-        /// every plugin can use Handles.SetRtv / SetShaders / SetFrameConstants without duplicating reflection).
-        /// </summary>
         static Render11Handles _localHandles;
         public static Render11Handles Handles
         {
             get
             {
                 if (_localHandles != null) return _localHandles;
-                var host = RenderBusHost.Active;
-                if (host != null && host.Handles != null)
-                {
-                    _localHandles = host.Handles;
-                    return _localHandles;
-                }
 #if !RENDERBUS_NO_GAME
                 _localHandles = Render11Handles.Resolve(n => HarmonyLib.AccessTools.TypeByName(n));
 #endif
@@ -136,52 +93,73 @@ namespace RevRenderBus
         }
 
         /// <summary>
-        /// Attaches to an existing RevRenderBus host in the AppDomain, or bootstraps one if this
-        /// plugin is the first to initialize. Safe to call multiple times.
+        /// Attaches to the standalone Rev RenderBus host in the AppDomain. If Rev RenderBus is already
+        /// loaded by Pulsar but its IPlugin.Init has not yet executed, triggers its idempotent bootstrap
+        /// method so init order is always deterministic.
         /// </summary>
         public static bool Init(string callerName, Action<string> log = null)
-            => Init(callerName, log, out _);
-
-        internal static bool Init(string callerName, Action<string> log, out RenderBusHost ownedHost)
         {
-            ownedHost = null;
             if (_attached) return true;
             lock (AppDomain.CurrentDomain)
             {
                 if (_attached) return true;
                 var existing = AppDomain.CurrentDomain.GetData(RenderBusWire.AppDomainKey) as Dictionary<string, object>;
+                if (existing == null)
+                {
+                    TryBootstrapLoadedHost(callerName, log);
+                    existing = AppDomain.CurrentDomain.GetData(RenderBusWire.AppDomainKey) as Dictionary<string, object>;
+                }
                 if (existing != null)
                 {
-                    _upgradeLog = log;
                     AttachToWire(existing, false);
-                    if (log != null) log("RevRenderBus: '" + callerName + "' attached to existing host (" + _hostAssembly + ")");
+                    if (log != null) log("RevRenderBus: '" + callerName + "' attached to host (" + _hostAssembly + ")");
                     return _attached;
                 }
 
-#if !RENDERBUS_NO_GAME
-                var host = RenderBusHost.CreateAndInstall(log);
-                if (host.Fault != null) return false;
-                try
-                {
-                    _localHandles = host.Handles;
-                    if (AttachToWire(host.PublishWire(), true))
-                    {
-                        ownedHost = host;
-                        return true;
-                    }
-                }
-                finally
-                {
-                    if (ownedHost == null) host.Dispose();
-                }
+                if (log != null) log("RevRenderBus: host not found in AppDomain — ensure 'Rev RenderBus' plugin is enabled in Pulsar.");
                 return false;
-#else
-                return false;
-#endif
             }
         }
 
-        /// <summary>Attaches this facade to an explicit wire dictionary (used by offline tests and custom hosts).</summary>
+        static void TryBootstrapLoadedHost(string callerName, Action<string> log)
+        {
+#if !RENDERBUS_NO_GAME
+            try
+            {
+                var selfAsm = typeof(RenderBus).Assembly;
+                var assemblies = AppDomain.CurrentDomain.GetAssemblies();
+                for (int i = 0; i < assemblies.Length; i++)
+                {
+                    var asm = assemblies[i];
+                    if (asm == null || ReferenceEquals(asm, selfAsm)) continue;
+                    Type busType = null;
+                    try { busType = asm.GetType("RevRenderBus.RenderBus", false); }
+                    catch { continue; }
+                    if (busType == null) continue;
+                    // Only invoke a real host assembly (one that ships RevRenderBus.RenderBusHost).
+                    Type hostType = null;
+                    try { hostType = asm.GetType("RevRenderBus.RenderBusHost", false); }
+                    catch { }
+                    if (hostType == null) continue;
+
+                    MethodInfo m = busType.GetMethod("EnsureHostInstalled", BindingFlags.Public | BindingFlags.Static,
+                        null, new Type[] { typeof(string), typeof(Action<string>) }, null)
+                        ?? busType.GetMethod("Init", BindingFlags.Public | BindingFlags.Static,
+                        null, new Type[] { typeof(string), typeof(Action<string>) }, null);
+                    if (m != null)
+                    {
+                        m.Invoke(null, new object[] { callerName, log });
+                        return;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                if (log != null) log("RevRenderBus: host bootstrap probe failed: " + ex.Message);
+            }
+#endif
+        }
+
         internal static bool AttachToWire(Dictionary<string, object> wire, bool isLocalHost)
         {
             if (wire == null) return false;
@@ -191,7 +169,7 @@ namespace RevRenderBus
 
             _hostAssembly = wire.ContainsKey("hostAssembly") ? wire["hostAssembly"] as string : "unknown";
             object scObj;
-            _wireStageCount = wire.TryGetValue("stageCount", out scObj) && scObj is int ? (int)scObj : 7;
+            _wireStageCount = wire.TryGetValue("stageCount", out scObj) && scObj is int ? (int)scObj : RenderBusWire.StageCount;
             BindExtensions(wire);
             _reserveSlot = (Func<string, int, int, int, string, bool, string>)wire["reserveSlot"];
             _unbindOwned = (Action<string, object>)wire["unbindOwned"];
@@ -206,7 +184,6 @@ namespace RevRenderBus
             _getDevice = (Func<object>)wire["getDevice"];
             _isMsaa = (Func<bool>)wire["isMsaa"];
 
-            // v0.3.2 shared-resource keys are optional: a v0.3.1 host simply leaves them null (SupportsSharedResources == false).
             object sharedObj;
             _getFrameGen = wire.TryGetValue("getFrameGen", out sharedObj) ? sharedObj as Func<long> : null;
             _getFrameGenBoxed = wire.TryGetValue("getFrameGenBoxed", out sharedObj) ? sharedObj as Func<object> : null;
@@ -215,280 +192,12 @@ namespace RevRenderBus
             _tryAcquireSharedResource = wire.TryGetValue("tryAcquireSharedResource", out sharedObj) ? sharedObj as Func<string, long, object[]> : null;
             _sharedResourceStatus = wire.TryGetValue("sharedResourceStatus", out sharedObj) ? sharedObj as Func<string> : null;
 
-            _registerBeforeLighting = null;
-            _unregisterBeforeLightingPass = null;
-            _unregisterBeforeLightingOwner = null;
-            _beforeLightingHooked = null;
-            _beforeLightingStatus = null;
-            _upgradeMinStage = RenderBusWire.StageCount;
-            _registerUpgradePass = null;
-            _unregisterUpgradePass = null;
-            _unregisterUpgradeOwner = null;
-            _upgradeStageHooked = null;
-            _upgradeStatus = null;
-
-            bool installedLocalUpgrade = false;
-            if (_wireStageCount < RenderBusWire.StageCount)
-                installedLocalUpgrade = AttachOrInstallStageUpgrades(wire);
-
             _isLocalHost = isLocalHost;
             _attached = true;
-
-            if (!isLocalHost && !wire.ContainsKey("computeCb0Resync") && !wire.ContainsKey("computeCb0ResyncInstalled"))
-                InstallLegacyComputeResyncShims(wire, installedLocalUpgrade);
-
             return true;
         }
 
-        static void InvokeLegacyComputeResync(
-            object rc, object ctxObj, object payload, object depth, object lbuf, bool msaa,
-            Func<object> getScene, Func<object> getDepth, Action unbindDepth)
-        {
-            var hook = LegacyComputeResyncOverrideForTests;
-            if (hook != null)
-            {
-                hook(rc, ctxObj as DxDeviceContext);
-                return;
-            }
-            var h = Handles;
-            if (h != null) h.ResyncComputeFrameConstants(rc, ctxObj as DxDeviceContext);
-        }
-
-        static void InstallLegacyComputeResyncShims(Dictionary<string, object> wire, bool installedLocalUpgrade)
-        {
-            wire["computeCb0ResyncInstalled"] = true;
-#if !RENDERBUS_NO_GAME
-            // Pre-resolve handles & compile hot-path delegates on attach (never on Frame-1 worker threads).
-            var prewarm = Handles;
-            if (prewarm != null) prewarm.CompileComputeResyncDelegates();
-#endif
-            bool upgradeHasResync = installedLocalUpgrade || wire.ContainsKey("upgradeComputeCb0Resync");
-            int installed = 0;
-            for (int i = 0; i < LegacyComputeResyncStages.Length; i++)
-            {
-                RenderStage stage = LegacyComputeResyncStages[i];
-                int stageInt = (int)stage;
-                string passId = "RevRenderBus.ComputeCb0Resync." + stage;
-                if (stageInt < _wireStageCount)
-                {
-                    _registerPass(passId, "RevRenderBus.Upgrade", stageInt, int.MaxValue, (int)PassNeeds.None, 3, LegacyComputeResyncRawCb);
-                    installed++;
-                }
-                else if (stage == RenderStage.BeforeLighting && _wireStageCount <= 7 && _registerBeforeLighting != null)
-                {
-                    _registerBeforeLighting(passId, "RevRenderBus.Upgrade", int.MaxValue, (int)PassNeeds.None, 3, LegacyComputeResyncRawCb);
-                    installed++;
-                }
-                else if (stageInt >= _upgradeMinStage && _registerUpgradePass != null && !upgradeHasResync)
-                {
-                    _registerUpgradePass(passId, "RevRenderBus.Upgrade", stageInt, int.MaxValue, (int)PassNeeds.None, 3, LegacyComputeResyncRawCb);
-                    installed++;
-                }
-            }
-            if (_upgradeLog != null)
-                _upgradeLog("RevRenderBus: attached legacy-host CS b0 resync shim on " + installed + " stage(s) (host=" + _hostAssembly + ")");
-        }
-
-        static void AdoptBeforeLightingUpgrade(Dictionary<string, object> wire, object regObj)
-        {
-            _registerBeforeLighting = (Action<string, string, int, int, int, Action<object, object, object, object, object, bool, Func<object>, Func<object>, Action>>)regObj;
-            object tmp;
-            _unregisterBeforeLightingPass = wire.TryGetValue("unregisterBeforeLightingPass", out tmp) ? tmp as Func<string, bool> : null;
-            _unregisterBeforeLightingOwner = wire.TryGetValue("unregisterBeforeLightingOwner", out tmp) ? tmp as Action<string> : null;
-            _beforeLightingHooked = wire.TryGetValue("beforeLightingHooked", out tmp) ? tmp as Func<bool> : null;
-            _beforeLightingStatus = wire.TryGetValue("beforeLightingStatus", out tmp) ? tmp as Func<string> : null;
-        }
-
-        static bool AttachOrInstallStageUpgrades(Dictionary<string, object> wire)
-        {
-            object upRegObj;
-            if (wire.TryGetValue("upgradeRegisterPass", out upRegObj) && upRegObj != null)
-            {
-                object msObj, tmp;
-                int existingMinStage = wire.TryGetValue("upgradeMinStage", out msObj) && msObj is int ? (int)msObj : _wireStageCount;
-                _upgradeMinStage = existingMinStage;
-                _registerUpgradePass = (Action<string, string, int, int, int, int, Action<object, object, object, object, object, bool, Func<object>, Func<object>, Action>>)upRegObj;
-                _unregisterUpgradePass = wire.TryGetValue("upgradeUnregisterPass", out tmp) ? tmp as Func<string, bool> : null;
-                _unregisterUpgradeOwner = wire.TryGetValue("upgradeUnregisterOwner", out tmp) ? tmp as Action<string> : null;
-                _upgradeStageHooked = wire.TryGetValue("upgradeIsStageHooked", out tmp) ? tmp as Func<int, bool> : null;
-                _upgradeStatus = wire.TryGetValue("upgradeStatus", out tmp) ? tmp as Func<string> : null;
-
-                object reg7;
-                if (_wireStageCount <= 7 && existingMinStage > 7 && wire.TryGetValue("registerBeforeLighting", out reg7) && reg7 != null)
-                    AdoptBeforeLightingUpgrade(wire, reg7);
-                return false;
-            }
-
-            int minStage = _wireStageCount;
-            object regObj;
-            if (_wireStageCount <= 7 && wire.TryGetValue("registerBeforeLighting", out regObj) && regObj != null)
-            {
-                // A legacy v0.2.0 client already installed stage 7 (BeforeLighting); adopt it and upgrade only stages 8+.
-                AdoptBeforeLightingUpgrade(wire, regObj);
-                minStage = 8;
-            }
-            if (minStage < 0) minStage = 0;
-            _upgradeMinStage = minStage;
-
-            var sched = new PassScheduler(_upgradeLog);
-            var hooked = new bool[RenderBusWire.StageCount];
-            _upgradeScheduler = sched;
-            _upgradeHooked = hooked;
-
-#if !RENDERBUS_NO_GAME
-            try
-            {
-                var h = Handles;
-                if (h != null)
-                {
-                    var harmony = new HarmonyLib.Harmony("rev.renderbus.upgrade");
-                    Action<string> upLog = _upgradeLog != null ? (Action<string>)(m => _upgradeLog("RevRenderBus: upgrade " + m)) : null;
-                    if (minStage <= (int)RenderStage.BeforeLighting)
-                        hooked[(int)RenderStage.BeforeLighting] = RenderBusHost.PatchTarget(harmony, typeof(RenderBus), h.LightsRenderingRender, "UpgradedBeforeLightingPrefix", null, "BeforeLighting", upLog);
-                    if (minStage <= (int)RenderStage.AfterAtmosphere)
-                        hooked[(int)RenderStage.AfterAtmosphere] = RenderBusHost.PatchTarget(harmony, typeof(RenderBus), h.AtmosphereRenderGBuffer, null, "UpgradedAfterAtmospherePostfix", "AfterAtmosphere", upLog);
-                    if (minStage <= (int)RenderStage.BeforeTransparentGlass)
-                    {
-                        bool btg1 = RenderBusHost.PatchTarget(harmony, typeof(RenderBus), h.TransparentModelRendererRender, "UpgradedBeforeTransparentGlassPrefix", null, "BeforeTransparentGlass.Model", upLog);
-                        bool btg2 = RenderBusHost.PatchTarget(harmony, typeof(RenderBus), h.GeometryRendererRenderTransparent, "UpgradedBeforeTransparentGlassPrefix", null, "BeforeTransparentGlass.Instanced", upLog);
-                        hooked[(int)RenderStage.BeforeTransparentGlass] = btg1 || btg2;
-                    }
-                    if (minStage <= (int)RenderStage.AfterTransparent)
-                        hooked[(int)RenderStage.AfterTransparent] = RenderBusHost.PatchTarget(harmony, typeof(RenderBus), h.ToneMappingRun, "UpgradedAfterTransparentPrefix", null, "AfterTransparent", upLog);
-                }
-            }
-            catch (Exception ex)
-            {
-                if (_upgradeLog != null)
-                    _upgradeLog("RevRenderBus: stage upgrade hooks FAILED: " + ex.Message);
-            }
-#else
-            for (int s = minStage; s < RenderBusWire.StageCount; s++)
-                hooked[s] = true;
-#endif
-
-            Action<string, string, int, int, int, int, Action<object, object, object, object, object, bool, Func<object>, Func<object>, Action>> regUpgrade =
-                (id, owner, stage, order, needs, maxFaults, rawCb) =>
-                {
-                    sched.Register(id, owner, (RenderStage)stage, order, (PassNeeds)needs,
-                        sc => rawCb(sc.RenderContext, sc.DeviceContext, sc.Payload, sc.DepthStencil, sc.LBuffer, sc.Msaa,
-                            sc.GetSceneCopyDelegate, sc.GetDepthCopyDelegate, sc.UnbindDepthDelegate),
-                        maxFaults);
-                };
-            _registerUpgradePass = regUpgrade;
-            _unregisterUpgradePass = id => sched.Unregister(id);
-            _unregisterUpgradeOwner = owner => sched.UnregisterOwner(owner);
-            _upgradeStageHooked = stageInt => stageInt >= minStage && stageInt < hooked.Length && hooked[stageInt];
-            _upgradeStatus = () =>
-            {
-                var sb = new System.Text.StringBuilder();
-                sb.Append("\n[upgraded stages:");
-                for (int s = minStage; s < RenderBusWire.StageCount; s++)
-                    sb.Append(' ').Append((RenderStage)s).Append('=').Append(hooked[s] ? "on" : "off");
-                sb.Append("] ").Append(sched.Describe());
-                return sb.ToString();
-            };
-
-            wire["upgradeMinStage"] = minStage;
-            wire["upgradeRegisterPass"] = regUpgrade;
-            wire["upgradeUnregisterPass"] = _unregisterUpgradePass;
-            wire["upgradeUnregisterOwner"] = _unregisterUpgradeOwner;
-            wire["upgradeIsStageHooked"] = _upgradeStageHooked;
-            wire["upgradeStatus"] = _upgradeStatus;
-            wire["upgradeComputeCb0Resync"] = true;
-
-            // Keep v0.2.0 BeforeLighting wire keys populated if we upgraded stage 7 so later v0.2.0 clients share this scheduler.
-            if (minStage <= (int)RenderStage.BeforeLighting)
-            {
-                Action<string, string, int, int, int, Action<object, object, object, object, object, bool, Func<object>, Func<object>, Action>> regBl =
-                    (id, owner, order, needs, maxFaults, rawCb) =>
-                        regUpgrade(id, owner, (int)RenderStage.BeforeLighting, order, needs, maxFaults, rawCb);
-                Func<string, bool> unregBlPass = id => sched.Unregister(id);
-                Action<string> unregBlOwner = owner => sched.UnregisterOwner(owner);
-                Func<bool> blHooked = () => hooked[(int)RenderStage.BeforeLighting];
-                Func<string> blStatus = () => "\n[upgraded BeforeLighting=" + (hooked[(int)RenderStage.BeforeLighting] ? "on" : "off") + "] " + sched.Describe();
-
-                wire["registerBeforeLighting"] = regBl;
-                wire["unregisterBeforeLightingPass"] = unregBlPass;
-                wire["unregisterBeforeLightingOwner"] = unregBlOwner;
-                wire["beforeLightingHooked"] = blHooked;
-                wire["beforeLightingStatus"] = blStatus;
-            }
-            return true;
-        }
-
-#if !RENDERBUS_NO_GAME
-        sealed class UpgradeStageOps : PassScheduler.IStageOps
-        {
-            readonly Render11Handles _h;
-            public UpgradeStageOps(Render11Handles h) { _h = h; }
-            public object BorrowSceneCopy(object rc, object lbuffer, string tag) { return _h != null ? _h.BorrowSceneCopy(rc, lbuffer, tag) : null; }
-            public object BorrowDepthCopy(object rc, object depthStencil, string tag) { return _h != null ? _h.BorrowDepthCopy(rc, depthStencil, tag) : null; }
-            public void ReleaseBorrowed(object borrowed) { if (_h != null) _h.ReleaseBorrowed(borrowed); }
-            public void UnbindDepthFromStages(object rc, object depthStencil) { if (_h != null) _h.UnbindDepthFromStages(rc, depthStencil); }
-            public void UnbindGBufferFromStages(object rc) { if (_h != null) _h.UnbindGBufferFromStages(rc, _h.GetGBufferMain()); }
-            public void SetRtvNull(object rc) { if (_h != null) _h.SetRtvNull(rc); }
-            public void RestoreCascadeCbOld(object rc) { if (_h != null) _h.RestoreCascadeCbOld(rc); }
-            public void ResyncComputeFrameConstants(object rc, DxDeviceContext ctx) { if (_h != null) _h.ResyncComputeFrameConstants(rc, ctx); }
-        }
-
-        static UpgradeStageOps _upgradeOps;
-
-        static void DispatchUpgrade(RenderStage stage, object rc, object payload, object fallbackLBuffer = null)
-        {
-            var sched = _upgradeScheduler;
-            if (sched == null || !sched.HasSubscribers(stage)) return;
-            var h = Handles;
-            if (h == null) return;
-            if (_upgradeOps == null) _upgradeOps = new UpgradeStageOps(h);
-            RenderBusHost.DispatchGBufferStage(sched, h, _upgradeOps, stage, rc, payload, fallbackLBuffer);
-        }
-
-        static void UpgradedBeforeLightingPrefix(object __0, object __1)
-        {
-            DispatchUpgrade(RenderStage.BeforeLighting, __0, __1);
-        }
-
-        static void UpgradedAfterAtmospherePostfix(object __0)
-        {
-            DispatchUpgrade(RenderStage.AfterAtmosphere, __0, null);
-        }
-
-        static void UpgradedBeforeTransparentGlassPrefix(object __0)
-        {
-            DispatchUpgrade(RenderStage.BeforeTransparentGlass, __0, null);
-        }
-
-        static void UpgradedAfterTransparentPrefix(object __0)
-        {
-            if (_upgradeScheduler == null || !_upgradeScheduler.HasSubscribers(RenderStage.AfterTransparent)) return;
-            var h = Handles;
-            if (h != null) DispatchUpgrade(RenderStage.AfterTransparent, h.GetImmediateRC(), __0, __0);
-        }
-#endif
-
-        internal static bool DispatchUpgradedStageForTests(
-            RenderStage stage, object rc, DxDeviceContext ctx, object depth, object lbuffer, bool msaa, PassScheduler.IStageOps ops, object payload = null)
-        {
-            if (_upgradeScheduler == null) return false;
-            _upgradeScheduler.Dispatch(stage, rc, ctx, payload, depth, lbuffer, msaa, ops);
-            return true;
-        }
-
-        internal static bool DispatchUpgradedBeforeLightingForTests(
-            object rc, DxDeviceContext ctx, object depth, object lbuffer, bool msaa, PassScheduler.IStageOps ops, object payload = null)
-        {
-            return DispatchUpgradedStageForTests(RenderStage.BeforeLighting, rc, ctx, depth, lbuffer, msaa, ops, payload);
-        }
-
-        internal static void ResetForTests()
-        {
-            DetachLocalHost();
-            LegacyComputeResyncOverrideForTests = null;
-            RenderBusHost.Active = null;
-        }
-
-        internal static void DetachLocalHost()
+        internal static void DetachLocalFacade()
         {
             _attached = false;
             _isLocalHost = false;
@@ -514,21 +223,9 @@ namespace RevRenderBus
             _revokeSharedResource = null;
             _tryAcquireSharedResource = null;
             _sharedResourceStatus = null;
-            _registerBeforeLighting = null;
-            _unregisterBeforeLightingPass = null;
-            _unregisterBeforeLightingOwner = null;
-            _beforeLightingHooked = null;
-            _beforeLightingStatus = null;
-            _upgradeMinStage = RenderBusWire.StageCount;
-            _registerUpgradePass = null;
-            _unregisterUpgradePass = null;
-            _unregisterUpgradeOwner = null;
-            _upgradeStageHooked = null;
-            _upgradeStatus = null;
-            _upgradeScheduler = null;
-            _upgradeHooked = null;
-            _upgradeLog = null;
         }
+
+        internal static void ResetForTests() => DetachLocalFacade();
 
         // ------------------------------------------------------------------ Slots
 
@@ -539,7 +236,6 @@ namespace RevRenderBus
             return conflict == null;
         }
 
-        /// <summary>Reserves a shader register slot and throws InvalidOperationException immediately on conflict.</summary>
         public static void ReserveSlot(string owner, SlotStage stage, SlotKind kind, int slot, string purpose, bool allowEngineSlot = false)
         {
             string conflict;
@@ -547,7 +243,6 @@ namespace RevRenderBus
                 throw new InvalidOperationException(conflict);
         }
 
-        /// <summary>Clears ONLY the D3D11 slots reserved by <paramref name="owner"/> on <paramref name="ctx"/>.</summary>
         public static void UnbindOwned(string owner, DxDeviceContext ctx)
         {
             if (!_attached) return;
@@ -573,36 +268,13 @@ namespace RevRenderBus
                     var sc = new StageContext(stage, rc, ctxObj as DxDeviceContext, payload, depth, lbuf, msaa, getScene, getDepth, unbindDepth);
                     callback(sc);
                 };
-            int stageInt = (int)stage;
-            if (stageInt == (int)RenderStage.BeforeLighting && _wireStageCount <= 7 && _registerBeforeLighting != null)
-            {
-                _registerBeforeLighting(id, owner, order, (int)needs, maxFaults, rawCb);
-                return;
-            }
-            if (stageInt >= _upgradeMinStage && _registerUpgradePass != null)
-            {
-                _registerUpgradePass(id, owner, stageInt, order, (int)needs, maxFaults, rawCb);
-                return;
-            }
-            _registerPass(id, owner, stageInt, order, (int)needs, maxFaults, rawCb);
+            _registerPass(id, owner, (int)stage, order, (int)needs, maxFaults, rawCb);
         }
 
-        public static bool UnregisterPass(string id)
-        {
-            if (!_attached) return false;
-            bool removed = _unregisterPass(id);
-            if (_unregisterBeforeLightingPass != null && _unregisterBeforeLightingPass(id)) removed = true;
-            if (_unregisterUpgradePass != null && _unregisterUpgradePass(id)) removed = true;
-            return removed;
-        }
+        public static bool UnregisterPass(string id) => _attached && _unregisterPass(id);
 
         // ------------------------------------------------------------------ Composable shader patches
 
-        /// <summary>
-        /// Registers a composable HLSL transform on the single MyShaderCompiler.Compile(5) prefix.
-        /// targetRelPath is relative to Content/Shaders/ (e.g. "Lighting/Fog.hlsli", "Geometry/VertexTemplateBase.hlsli",
-        /// "Transparent/Billboards.hlsl") or "*" to inspect every shader reached.
-        /// </summary>
         public static void RegisterShaderPatch(
             string id,
             string owner,
@@ -615,7 +287,6 @@ namespace RevRenderBus
             _registerShaderPatch(id, owner, order, (int)stages, targetRelPath, transform);
         }
 
-        /// <summary>Null hash logs the original file digest. Never downgrade to an unguarded legacy registration.</summary>
         public static bool RegisterGuardedShaderPatch(string id, string owner, int order, ShaderStageFilter stages,
             string targetRelPath, Func<string, string, string> transform, string expectedSha256 = null,
             bool allowUnverifiedHashOverride = false)
@@ -652,12 +323,8 @@ namespace RevRenderBus
         public static string GetUpscaleOwner() => _upscaleOwner?.Invoke();
         public static object TryGetAnomalyBuffer(string name) => _buffer?.Invoke(name);
 
-        public static bool UnregisterShaderPatch(string id)
-        {
-            return _attached && _unregisterShaderPatch(id);
-        }
+        public static bool UnregisterShaderPatch(string id) => _attached && _unregisterShaderPatch(id);
 
-        /// <summary>Compiles a standalone custom .hlsl file via VRage's safe Compile(11) path (no Debugger.Break).</summary>
         public static byte[] CompileShader(string filepath, object macros, ShaderStageFilter stage, string descriptor, out string error, bool invalidateCache = false)
         {
             EnsureAttached();
@@ -672,48 +339,22 @@ namespace RevRenderBus
         {
             if (!_attached) return;
             _unregisterOwner(owner);
-            if (_unregisterBeforeLightingOwner != null) _unregisterBeforeLightingOwner(owner);
-            if (_unregisterUpgradeOwner != null) _unregisterUpgradeOwner(owner);
         }
 
         public static bool IsStageHooked(RenderStage stage)
         {
             if (!_attached) return false;
             int stageInt = (int)stage;
-            if (stageInt < 0 || stageInt >= RenderBusWire.StageCount) return false;
-            if (stageInt == (int)RenderStage.BeforeLighting && _wireStageCount <= 7 && _beforeLightingHooked != null)
-                return _beforeLightingHooked();
-            if (stageInt >= _upgradeMinStage && _upgradeStageHooked != null)
-                return _upgradeStageHooked(stageInt);
-            if (stageInt >= _wireStageCount)
-                return false;
+            if (stageInt < 0 || stageInt >= RenderBusWire.StageCount || stageInt >= _wireStageCount) return false;
             return _isStageHooked(stageInt);
         }
 
-        public static DxDevice GetDevice()
-        {
-            return _attached ? _getDevice() as DxDevice : null;
-        }
+        public static DxDevice GetDevice() => _attached ? _getDevice() as DxDevice : null;
+        public static bool IsMsaa() => _attached && _isMsaa();
+        public static string Status() => _attached ? _status() : "RevRenderBus: not initialized";
 
-        public static bool IsMsaa()
-        {
-            return _attached && _isMsaa();
-        }
+        // ------------------------------------------------------------------ Shared resources
 
-        public static string Status()
-        {
-            if (!_attached) return "RevRenderBus: not initialized";
-            string s = _status();
-            if (_wireStageCount <= 7 && _beforeLightingStatus != null)
-                s += _beforeLightingStatus();
-            if (_wireStageCount < RenderBusWire.StageCount && _upgradeStatus != null)
-                s += _upgradeStatus();
-            return s;
-        }
-
-        // ------------------------------------------------------------------ Shared resources (v0.3.2)
-
-        /// <summary>Monotonic render-frame counter advanced by the host once per rendered frame (0 on a v0.3.1 host).</summary>
         public static long CurrentFrameGen
         {
             get
@@ -723,7 +364,6 @@ namespace RevRenderBus
             }
         }
 
-        /// <summary>True when the attached host is v0.3.2+ and exposes the shared-resource wire keys.</summary>
         public static bool SupportsSharedResources
         {
             get
@@ -732,11 +372,6 @@ namespace RevRenderBus
             }
         }
 
-        /// <summary>
-        /// Stamps bag[IdxFrameGen] with the host's current frame, reusing the same boxed snapshot within a frame.
-        /// Returns false only when the host does not support shared resources or the bag is malformed;
-        /// a foreign-owner rejection is reported in the bus log and is not observable here.
-        /// </summary>
         public static bool PublishSharedResource(string owner, string key, object[] bag)
         {
             var publish = _publishSharedResource;
@@ -764,7 +399,6 @@ namespace RevRenderBus
             return true;
         }
 
-        /// <summary>Returns the live bag when published this frame or later (frameGen &gt;= minFrameGen) on the current device, else null.</summary>
         public static object[] TryAcquireSharedResource(string key, long minFrameGen)
         {
             var acquire = _tryAcquireSharedResource;
@@ -778,7 +412,6 @@ namespace RevRenderBus
         }
 
 #if !RENDERBUS_NO_GAME
-        /// <summary>Acquires <paramref name="key"/> and binds its SRV to PS slot <paramref name="slot"/>; bag is null on failure.</summary>
         public static bool TryBindSharedPixelSrv(DxDeviceContext ctx, int slot, string key, long minFrameGen, out object[] bag)
         {
             bag = TryAcquireSharedResource(key, minFrameGen);

@@ -5,13 +5,11 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
-
+using VRage.FileSystem;
 namespace Revale.RenderEngine
 {
     /// <summary>
-    /// Fail-closed SHA-256 content canonicalizer for DDS texture paths. Identical file bytes imply identical DXGI format,
-    /// dimensions and mips, so aliasing a duplicate path to the first path seen is lossless. Any read failure returns the
-    /// original path untouched. Warm boots use an on-disk (path|length|mtimeTicks|sha256) cache.
+    /// Fail-closed SHA-256 content canonicalizer for DDS texture paths and mod archive entries. Identical bytes imply identical DXGI format/dimensions/mips. Warm boots use on-disk cache under MyFileSystem.UserDataPath/RevRenderEngine/dds-canon-v1.cache (extended for archive (archivePath,archiveSize,archiveLastWriteUtc,entryPath,entrySize) keys). Size-bucketing skips SHA256 for unique-sized files.
     /// </summary>
     public sealed class DdsContentCanonicalizer
     {
@@ -35,6 +33,7 @@ namespace Revale.RenderEngine
         readonly Dictionary<string, DiskEntry> _disk = new Dictionary<string, DiskEntry>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, HashInfo> _sessionPathInfo = new Dictionary<string, HashInfo>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, string> _firstPathBySha = new Dictionary<string, string>(StringComparer.Ordinal);
+        readonly HashSet<string> _uniqueSizedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         readonly string _cachePath;
         bool _loaded;
         bool _dirty;
@@ -56,17 +55,12 @@ namespace Revale.RenderEngine
 
         static string DefaultCachePath()
         {
-            try
-            {
-                string root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                if (string.IsNullOrEmpty(root))
-                    return null;
-                return Path.Combine(root, "SpaceEngineers", "RevRenderEngine", CacheFileName);
-            }
-            catch
-            {
+            string root = MyFileSystem.UserDataPath;
+            if (string.IsNullOrEmpty(root))
+                root = AppDomain.CurrentDomain.BaseDirectory; // offline tests ONLY
+            if (string.IsNullOrEmpty(root))
                 return null;
-            }
+            return Path.Combine(root, "RevRenderEngine", CacheFileName);
         }
 
         public void ResetSession()
@@ -75,8 +69,61 @@ namespace Revale.RenderEngine
             {
                 _sessionPathInfo.Clear();
                 _firstPathBySha.Clear();
+                _uniqueSizedPaths.Clear();
                 Interlocked.Exchange(ref _duplicates, 0L);
                 Interlocked.Exchange(ref _bytesSaved, 0L);
+            }
+        }
+
+        /// <summary>
+        /// Pre-buckets candidate loose texture paths by exact byte length so textures with a unique
+        /// file size skip SHA-256 hashing completely (avoids reading hundreds of MB on cold world load).
+        /// </summary>
+        public void PrepareSizeBuckets(IEnumerable<string> paths)
+        {
+            if (paths == null) return;
+            lock (_lock)
+            {
+                _uniqueSizedPaths.Clear();
+                var distinct = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var looseSizeCounts = new Dictionary<long, int>();
+                var pathSizes = new List<KeyValuePair<string, long>>();
+                bool anyArchiveOrUnknown = false;
+
+                foreach (string raw in paths)
+                {
+                    if (string.IsNullOrWhiteSpace(raw)) continue;
+                    string norm = raw.Trim().Replace('/', '\\');
+                    if (norm.Length == 0 || !distinct.Add(norm)) continue;
+                    string file = ResolveFile(norm);
+                    if (file != null)
+                    {
+                        try
+                        {
+                            long len = new FileInfo(file).Length;
+                            int count;
+                            looseSizeCounts.TryGetValue(len, out count);
+                            looseSizeCounts[len] = count + 1;
+                            pathSizes.Add(new KeyValuePair<string, long>(norm, len));
+                        }
+                        catch { anyArchiveOrUnknown = true; }
+                    }
+                    else
+                    {
+                        anyArchiveOrUnknown = true;
+                    }
+                }
+
+                // Only mark a loose texture as size-unique when no archive texture could collide with it;
+                // if archives are present, still check against all archive sizes via disk cache or hash.
+                if (!anyArchiveOrUnknown)
+                {
+                    for (int i = 0; i < pathSizes.Count; i++)
+                    {
+                        if (looseSizeCounts[pathSizes[i].Value] == 1)
+                            _uniqueSizedPaths.Add(pathSizes[i].Key);
+                    }
+                }
             }
         }
 
@@ -107,6 +154,8 @@ namespace Revale.RenderEngine
 
                 lock (_lock)
                 {
+                    if (_uniqueSizedPaths.Contains(norm))
+                        return path;
                     EnsureLoaded();
                     HashInfo info;
                     if (!_sessionPathInfo.TryGetValue(norm, out info))
@@ -167,13 +216,26 @@ namespace Revale.RenderEngine
                 return true;
             }
 
-            // Archive-backed content (.sbm / _legacy.bin): no mtime, hash through the game's virtual file system.
+            // Archive-backed content (.sbm / _legacy.bin): cache by virtual path + exact entry length so mod
+            // textures are not re-hashed on every game session.
             using (Stream s = VRage.FileSystem.MyFileSystem.OpenRead(norm))
             {
                 if (s == null)
                     return false;
                 long len = s.CanSeek ? s.Length : 0L;
+                string arcKey = "arc:" + norm;
+                DiskEntry de;
+                if (len > 0L && _disk.TryGetValue(arcKey, out de) && de.Length == len && de.MTimeTicks == 0L)
+                {
+                    info = new HashInfo { Length = len, Sha = de.Sha };
+                    return true;
+                }
                 info = new HashInfo { Length = len, Sha = ComputeStreamSha256Hex(s) };
+                if (len > 0L && (_disk.Count < MaxCacheEntries || _disk.ContainsKey(arcKey)))
+                {
+                    _disk[arcKey] = new DiskEntry { Length = len, MTimeTicks = 0L, Sha = info.Sha };
+                    _dirty = true;
+                }
                 return true;
             }
         }

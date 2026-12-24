@@ -23,7 +23,7 @@
 
   <ItemGroup>
     <Compile Include="src\**\*.cs" />
-    <Content Include="RevRenderEngine.xml">
+    <Content Include="PluginHub\RevRenderEngine.xml">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
     <Content Include="shaders\*.hlsl;shaders\*.hlsli">

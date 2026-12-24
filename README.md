@@ -1,7 +1,7 @@
 # Rev RenderEngine
 
 **Author:** Revale  
-**Version:** 0.9.4  
+**Version:** 0.9.5  
 **Target:** Space Engineers 1 (1.211+) — Pulsar Client Plugin
 
 > [!WARNING]
@@ -21,43 +21,28 @@
 
 ## Standalone or Paired?
 
-**Standalone.** Bundles the RenderBus facade and host; no companion plugin is required. Sealed-room light isolation uses room data supplied by Rev Weather when available.
-
-### Recommended Full-Suite Pairings
-Designed to compose cleanly with the entire 6-plugin suite:
-
-| Companion Plugin | What Pairing Adds |
-|---|---|
-| **Rev RenderBus** *(recommended when pairing graphics plugins)* | Hosts the shared `VRage.Render11` Harmony & pass scheduler so `Rev RenderEngine`, `Rev Weather`, and `Tidewright` share one depth/scene-copy pipeline without conflicts. |
-| **Tidewright** | Shares `Rev RenderEngine`'s Hi-Z depth pyramid (`t101`) for water screen-space reflections and composes Tidewright's underwater atmosphere/light-dir shaders directly after `Rev RenderEngine`'s orbital atmosphere passes. |
-| **Rev Weather** | Composes volumetric clouds, aurora, precipitation, wet/snow PBR surface coatings, and visor raindrops directly onto `Rev RenderEngine`'s lighting/post pipeline, and supplies room-mask data for sealed-room light isolation. |
-| **Rev EngineCore** & **Rev Acoustics** | Add RAM/frame-pacing optimizations and XAudio2 acoustic realism for the complete suite experience. |
-
+**Requires RevRenderBus companion plugin.** The thin client facade attaches to it; the host (Harmony, pass scheduler, shader patching) is provided by the separate revale08-svg/RevRenderBus plugin. Sealed-room light isolation uses room data supplied by Rev Weather when available. TAAU coexists with SE-DLSS (detects known types across assemblies and yields resolution ownership on 3+ frame conflicts via watchdog in ReconcileResolutionBeforeSprites).
 ---
 
 ## Architecture & Reviewer Guide (Pulsar PluginHub)
 
 - **Source layout:**
-  - `src/` — Pulsar `IPlugin` entry point (implements `LoadAssets(string folder)` for PluginHub from-source builds with local-directory fallback), DX11 render passes (terrain micro-detail, XeGTAO, SSILVB, Hi-Z SSR, GGX probes, adaptive CSM, tiled spotlights, CMAA2/TAAU/RCAS, orbital atmosphere, starfield), Active-Horizon & DXGI VRAM governor, and `/rre` chat commands.
-  - `src/RenderBus/` — Bundled RenderBus facade and host. Attaches to a compatible host if one is already running; otherwise starts its own.
-  - `shaders/` — Clean, readable HLSL/HLSLI pixel & compute shaders compiled via SharpDX D3DCompiler with zero obfuscation.
-- **Local files:**
-  - Configuration: `%AppData%\SpaceEngineers\RevRenderEngine\RevRenderEngine.cfg`
-  - Plugin log: `%AppData%\SpaceEngineers\RevRenderEngine\RevRenderEngine.log`
-  - Embedded bus log (when hosted here): `%AppData%\SpaceEngineers\RevRenderBus\RevRenderBus.log`
+  - `src/` — Pulsar `IPlugin` entry point, DX11 render passes, Active-Horizon & DXGI VRAM governor, DXBC shader cache in SharedRenderResources, TAAU conflict watchdog in TaauHooks, voxel canonicalizer in DdsContentCanonicalizer and ActiveHorizonVramHooks, `/rre` chat commands.
+  - `src/RenderBus/` — Thin client-attach facade only (RenderBus.cs, RenderBusTypes.cs, Render11Handles.cs). No Harmony, no file writes, no host code.
+  - `shaders/` — Clean, readable HLSL/HLSLI (SkyboxBakeCS.hlsl optimized for FXC compile time).
+- **Local files (all under `Path.Combine(MyFileSystem.UserDataPath, "RevRenderEngine")`):**
+  - `RevRenderEngine.log`
+  - `RevRenderEngine.cfg` (XML-like key=value)
+  - `dds-canon-v1.cache` (size-bucketed SHA-256 for textures and mod archives)
+  - `ShaderCache\` (DXBC bytecode cache with magic/header, atomic writes, stale prune)
 - **Safety & Privacy Guarantees:**
-  - **Zero `unsafe` blocks.**
-  - **In-game multiplayer only:** Lightweight, reliable Space Engineers messages synchronize admin-triggered Leonid meteor storm starts and stops. Clients send to the session host; a participating host broadcasts to peers. Dedicated servers without a relay do not rebroadcast.
-  - **No external HTTP, telemetry uploads, or `Process.Start`.** GPU diagnostics are strictly local.
-  - **Zero obfuscation.**
-  - **Pure client rendering:** Never modifies gameplay simulation, grids, or save files.
-  - **Clean teardown:** Unregisters RenderBus passes and shader patches, releases DX11 resources, and removes its own Harmony hooks. If the plugin started the embedded bus, it also removes that host's hooks and wire; an existing standalone bus is left running.
-
+  - **Zero `unsafe` blocks, zero HTTP/sockets, zero `Process.Start`, zero obfuscation.** The only network traffic is a 13-byte admin-gated ModAPI message on channel `49231` for visual Leonid meteor synchronization.
+  - **Clean teardown:** Unregisters passes, releases resources, removes Harmony hooks. The `RenderMainSprites` Harmony patch intentionally remains active after `Dispose()` to safely restore native resolution. No owned host to dispose.
 ---
 
 ## Installation & Commands
 
-- **Pulsar:** Install from PluginHub (when listed) or extract `RevRenderEngine-Pulsar-v0.9.4.zip` into `%AppData%\Pulsar\Legacy\Local\RevRenderEngine\` and enable **Rev RenderEngine** in Pulsar.
+- **Pulsar:** Install from PluginHub or extract `RevRenderEngine-Pulsar-v0.9.5.zip` into `%AppData%\Pulsar\Legacy\Local\RevRenderEngine\` and enable **Rev RenderEngine** in Pulsar.
 - **In-game chat:**
   - `/rre status` — shows active rendering passes, timings, and pipeline state.
   - `/rre vram` — displays live DXGI VRAM budget and pool telemetry.

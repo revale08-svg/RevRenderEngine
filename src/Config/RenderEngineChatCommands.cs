@@ -166,11 +166,12 @@ namespace Revale.RenderEngine
                 return false;
 
             string trimmed = rawMessage.Trim();
-            string lower = trimmed.ToLowerInvariant();
-            if (!lower.StartsWith("/rre") && !lower.StartsWith("/renderengine"))
-                return false;
-
             string[] parts = trimmed.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 0)
+                return false;
+            string head = parts[0];
+            if (!head.Equals("/rre", StringComparison.OrdinalIgnoreCase) && !head.Equals("/renderengine", StringComparison.OrdinalIgnoreCase))
+                return false;
             if (parts.Length <= 1 || parts[1].Equals("help", StringComparison.OrdinalIgnoreCase))
             {
                 reply = "RevRenderEngine (/rre): status | vram | on | off | planetlight [on|off|atmo <on|off>|floor <0.05..1>|cool <0..1>|orbitsun <0.40..1>] | toggle <ao|bent|aa|probe|lcd|csm|adapt|terrain|voxelpacer|voxelfade|sscs|taau|litmips|shadowlod|skybox|cloudshadow|hangarspec|ssgi|ssr|rooms|eclipse|tiledspots|activehorizon|vramgov|matcap|all> [on|off] | skybox <auto|on|off> | taau <scale 75..100 | sharp 0..0.85> | quality <low|balanced|high> | debug <off|ao|bent|edges|depth|ssgi|ssr> | leonids [start [3..5]|stop|status] (admin) | reset";

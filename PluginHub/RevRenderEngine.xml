@@ -6,21 +6,23 @@
   <Author>Revale</Author>
   <GroupId>RevRenderEngine</GroupId>
   <Commit>TODO</Commit>
+  <DependencyIds>
+    <Id>revale08-svg/RevRenderBus</Id>
+  </DependencyIds>
   <SourceDirectories>
     <Directory>src</Directory>
   </SourceDirectories>
   <Asset Name="AssetFolder" Path="shaders/" />
-  <NuGetReferences>
-    <PackageReference Include="Lib.Harmony" Version="2.4.2" />
-  </NuGetReferences>
   <Tooltip>Direct3D 11 rendering &amp; VRAM engine upgrades for Space Engineers 1: multi-planet GPU virtualization, XeGTAO, CMAA2, SSILVB/SSR, sealed-room lighting, eclipses, adaptive CSM, TAAU/RCAS, and HDR starfield.</Tooltip>
   <Description>[FIRST DRAFT / EARLY PUBLIC RELEASE — expect rough edges, occasional bugs, and breaking changes; back up your saves before testing.]
 
-Rev RenderEngine — Standalone Direct3D 11 rendering and VRAM optimization plugin for Space Engineers 1.
+Rev RenderEngine — Direct3D 11 rendering and VRAM optimization plugin for Space Engineers 1. Requires Rev RenderBus (enabled automatically via DependencyIds).
 
-Includes Active-Horizon Full-2048 multi-planet GPU virtualization, DXGI VRAM budget overcommit fix &amp; 1 Hz closed-loop pressure governor, Triplanar VoxelMaterials[255] &amp; NORMALMAP_GLOSS sRGB fixes, zero-bleed sealed-room interior lights, analytical planetary eclipses, tiled spotlights, XeGTAO + bent normals, CMAA2, half-res SSILVB + Hi-Z SSR, GGX EnvProbes, adaptive CSM, native-HUD TAAU + RCAS, orbital atmosphere polish, and HDR Milky Way + Planck starfield.
+Includes Active-Horizon Full-2048 multi-planet GPU virtualization, DXGI VRAM budget overcommit fix &amp; 1 Hz closed-loop pressure governor, Triplanar VoxelMaterials[255] &amp; NORMALMAP_GLOSS sRGB fixes, zero-bleed sealed-room interior lights, analytical planetary eclipses, tiled spotlights, XeGTAO + bent normals, CMAA2, half-res SSILVB + Hi-Z SSR, GGX EnvProbes, adaptive CSM, native-HUD TAAU + RCAS (detects and yields cleanly to SE-DLSS), orbital atmosphere polish, HDR Milky Way + Planck starfield, and on-disk SHA-256 DXBC shader cache.
+
+Local files under &lt;UserDataPath&gt;\RevRenderEngine\ (respecting -appdata): RevRenderEngine.log, RevRenderEngine.cfg, dds-canon-v1.cache, and ShaderCache\.
 
 Chat: /rre status|vram|help.</Description>
-  <Runtimes>CLR;NETFramework</Runtimes>
-  <Platforms>Windows;Linux;Proton</Platforms>
+  <Runtimes>CLR</Runtimes>
+  <Platforms>Windows;Proton</Platforms>
 </PluginData>

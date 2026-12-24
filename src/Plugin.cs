@@ -8,19 +8,17 @@ using Sandbox;
 using Sandbox.Game.Multiplayer;
 using Sandbox.Game.World;
 using Sandbox.ModAPI;
+using VRage.FileSystem;
 using VRage.Game;
 using VRage.Plugins;
 using VRage.Utils;
 
 namespace Revale.RenderEngine
 {
-    /// <summary>
-    /// Pulsar client entry point for RevRenderEngine (script-light room isolation, planet lighting, native temporal inputs, Active-Horizon, and embedded RevRenderBus).
-    /// Headlessly no-ops on dedicated servers (Sync.IsDedicated || MySandboxGame.IsDedicated).
-    /// Attaches cleanly to RevRenderBus v0.3.3, claims disjoint slots (PS b7 lighting-scoped, t99, s8),
-    /// registers LightDir bent-normal/specular-occlusion patch, and installs zero-alloc Render11 hooks
-    /// (M1 XeGTAO/CMAA2/EnvProbes, priority LCDs, adaptive CSM, contextual exposure, Route 4B SSCS, graduated shadow-caster LOD, and Route 2b TAAU/RCAS).
-    /// </summary>
+    /// Pulsar client entry point for RevRenderEngine (script-light room isolation, planet lighting, native temporal inputs, Active-Horizon, TAAU conflict watchdog, DXBC shader cache, and thin RevRenderBus client facade).
+    /// Depends on separate revale08-svg/RevRenderBus plugin for the host. Headlessly no-ops on dedicated servers.
+    /// Attaches cleanly to RevRenderBus, claims disjoint slots, registers patches, and installs zero-alloc Render11 hooks.
+    /// RenderMainSprites Harmony patch intentionally remains active after Dispose() to restore native resolution.
     public sealed class Plugin : IPlugin
     {
         const string LogPrefix = "[RevRenderEngine] ";
@@ -39,7 +37,6 @@ namespace Revale.RenderEngine
 
         bool _isDedicated;
         bool _busAttached;
-        RenderBusHost _ownedBusHost;
         bool _lightPatchRegistered;
         bool _orbitalAtmoPatchRegistered;
         bool _chatHooked;
@@ -81,7 +78,10 @@ namespace Revale.RenderEngine
                 if (_isDedicated)
                     return;
 
-                string dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SpaceEngineers", "RevRenderEngine");
+                string userData = MyFileSystem.UserDataPath;
+                if (string.IsNullOrEmpty(userData))
+                    userData = AppDomain.CurrentDomain.BaseDirectory; // offline tests ONLY
+                string dataDir = Path.Combine(userData, "RevRenderEngine");
                 Directory.CreateDirectory(dataDir);
                 _logPath = Path.Combine(dataDir, "RevRenderEngine.log");
                 File.WriteAllText(_logPath, "");
@@ -90,15 +90,18 @@ namespace Revale.RenderEngine
                 _config.Save(_configPath, Log);
 
                 string shaderDir = ResolveShaderDirectory();
-                Log("Init v" + typeof(Plugin).Assembly.GetName().Version.ToString(3) + " (shaderDir=" + shaderDir + ")");
+                Version asmVer = typeof(Plugin).Assembly.GetName().Version;
+                string verStr = (asmVer != null && (asmVer.Major > 0 || asmVer.Minor > 0 || asmVer.Build > 0))
+                    ? asmVer.ToString(3)
+                    : "0.9.5";
+                Log("Init v" + verStr + " (shaderDir=" + shaderDir + ")");
 
                 _resources = new SharedRenderResources(shaderDir, Log);
                 _timer = new EngineGpuTimer();
                 IndirectLightPass.ResetFaultsAndCounters(resetCounters: true);
 
-                // Attach cleanly to live RevRenderBus v0.3.3 host (or bootstrap embedded)
-                _busAttached = RenderBus.Init(RenderEngineSlotMap.BusOwner, Log, out var ownedHost);
-                if (ownedHost != null) _ownedBusHost = ownedHost;
+                // Attach to RevRenderBus plugin (thin, Harmony-free client-attach layer — ZERO Harmony patches, ZERO file writes!)
+                _busAttached = RenderBus.Init(RenderEngineSlotMap.BusOwner, Log);
                 if (_busAttached)
                 {
                     RenderBus.ReserveSlot(RenderEngineSlotMap.BusOwner, SlotStage.Pixel, SlotKind.Cb, RenderEngineSlotMap.SlotLightExtCb, "LightDir BentNormal/SpecOcc CB (lighting-scoped)", allowEngineSlot: true);
@@ -645,16 +648,7 @@ namespace Revale.RenderEngine
             {
                 Log("Dispose error: " + ex.Message);
             }
-            finally
-            {
-                var host = _ownedBusHost;
-                _ownedBusHost = null;
-                if (host != null)
-                {
-                    try { host.Dispose(); }
-                    catch (Exception ex) { Log("Embedded RenderBus dispose error: " + ex.Message); }
-                }
-            }
+            // No owned host (RevRenderBus is a separate plugin). The RenderMainSprites Harmony patch intentionally remains active after Dispose() to safely restore native resolution.
         }
 
         void HookChat()
@@ -982,7 +976,7 @@ namespace Revale.RenderEngine
                 string c2 = Path.Combine(asmDir, "shaders");
                 if (Directory.Exists(c2)) return c2;
             }
-            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            string appData = MyFileSystem.UserDataPath;
             string pulsarLocal = Path.Combine(appData, "Pulsar", "Legacy", "Local", "RevRenderEngine", "shaders");
             if (Directory.Exists(pulsarLocal)) return pulsarLocal;
             return !string.IsNullOrEmpty(asmDir) ? Path.Combine(asmDir, "RevRenderEngine", "shaders") : pulsarLocal;

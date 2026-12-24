@@ -622,7 +622,7 @@ float3 MicroStars(float3 d, float texelRad, float stellarD, float3 dustT)
     // Dense pinpoint galactic stardust concentrated heavily inside Milky Way star clouds; sparse in open space so
     // the 36,000 native-res Starfield.hlsl Planck sprites own open deep space without blurry cubemap dots!
     float mwWeight = stellarD * stellarD;
-    [unroll]
+    [loop]
     for (uint layer = 0u; layer < 3u; layer++)
     {
         float k     = (layer == 0u) ? 0.14f : ((layer == 1u) ? 0.26f : 0.42f);
@@ -635,13 +635,13 @@ float3 MicroStars(float3 d, float texelRad, float stellarD, float3 dustT)
         float sigCell = max(0.38f * texelRad * freq, 0.04f); // razor-sharp ~0.4-texel pinpoint sigma!
         float inv2s2  = 0.5f / (sigCell * sigCell);
         uint seed     = 0xC001D00Du + layer * 977u;
-        [unroll]
+        [loop]
         for (int dz = 0; dz < 2; dz++)
         {
-            [unroll]
+            [loop]
             for (int dy = 0; dy < 2; dy++)
             {
-                [unroll]
+                [loop]
                 for (int dx = 0; dx < 2; dx++)
                 {
                     int3 cell = int3(base) + int3(dx - 1, dy - 1, dz - 1);

@@ -194,7 +194,7 @@ namespace RevRenderBus
     {
         public const string AppDomainKey = "Rev.RenderBus/1";
         public const int Version = 1;
-        public const string PackageVersion = "0.4.0";
+        public const string PackageVersion = "0.4.1";
         public const int StageCount = 11;
     }
 
@@ -299,7 +299,7 @@ namespace RevRenderBus
         public const string SkyCloudOcta = "RevaleWeather/SkyCloudOcta";
         public const string CloudShadowCascade = "RevaleWeather/CloudShadowCascade";
         public const string RoomMask = "RevaleWeather/RoomMask";
-        public const string OceanShoreState = "RevaleTidewright/OceanShoreState";
+        public const string OceanShoreState = "Tidewright/OceanShoreState";
         public const int SlotSkyCloudOcta = 100;
         public const int SlotOpaqueDepthPyramid = 101;
         public const int SlotCloudShadowCascade = 102;

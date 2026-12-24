@@ -1073,6 +1073,23 @@ namespace Revale.RenderEngine
                 HookConfig c = _cfg;
                 if (c.DdsDedupe && _dedupeReady)
                 {
+                    var allPaths = new List<string>(list.Length * 6);
+                    for (int i = 0; i < list.Length; i++)
+                    {
+                        VRage.MyRenderVoxelMaterialData.TextureSet[] sets = list[i].TextureSets;
+                        if (sets == null) continue;
+                        for (int k = 0; k < sets.Length; k++)
+                        {
+                            VRage.MyRenderVoxelMaterialData.TextureSet ts = sets[k];
+                            allPaths.Add(ts.ColorMetalXZnY);
+                            allPaths.Add(ts.ColorMetalY);
+                            allPaths.Add(ts.NormalGlossXZnY);
+                            allPaths.Add(ts.NormalGlossY);
+                            allPaths.Add(ts.ExtXZnY);
+                            allPaths.Add(ts.ExtY);
+                        }
+                    }
+                    Canon.PrepareSizeBuckets(allPaths);
                     for (int i = 0; i < list.Length; i++)
                     {
                         VRage.MyRenderVoxelMaterialData.TextureSet[] sets = list[i].TextureSets;
